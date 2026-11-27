@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>WeatherNow – Pogoda</title>
+<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:Arial,sans-serif;background:linear-gradient(135deg,#102b50,#176b87);color:white;min-height:100vh;padding:30px 16px}
+.container{max-width:1050px;margin:auto}
+header{text-align:center;margin-bottom:30px}
+header h1{font-size:36px;margin-bottom:10px}
+header p{color:#c5e3f5}
+.search{display:flex;gap:10px;margin-bottom:20px}
+input,select,button{padding:13px;border:none;border-radius:10px;font-size:15px}
+input{flex:1;min-width:0}
+button{background:#00c6a7;color:#062b36;font-weight:bold;cursor:pointer}
+button:hover{background:#45e3c9}
+button:disabled{opacity:.5;cursor:wait}
+.panel{background:rgba(255,255,255,.12);backdrop-filter:blur(12px);border:1px solid rgba(255,255,255,.15);border-radius:18px;padding:22px;margin-bottom:20px}
+#status{margin-bottom:15px;color:#bce7ff}
+.error{color:#ffb7b7!important}
+.current{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}
+.stat{background:rgba(255,255,255,.1);border-radius:12px;padding:18px}
+.stat small{color:#c5e3f5}
+.stat h2{margin-top:12px;font-size:25px}
+.filters{display:flex;flex-wrap:wrap;gap:12px;margin-bottom:20px}
+.filters select{flex:1;min-width:150px}
+h2.section{margin-bottom:18px}
+.chart-container{position:relative;height:300px}
+.table-wrap{overflow-x:auto}
+table{width:100%;border-collapse:collapse;min-width:500px}
+th,td{padding:13px;text-align:left;border-bottom:1px solid rgba(255,255,255,.15)}
+th{color:#8de6df}
+tr:hover{background:rgba(255,255,255,.08)}
+footer{text-align:center;color:#c5e3f5;padding:20px;font-size:13px}
+@media(max-width:650px){.current{grid-template-columns:repeat(2,1fr)}header h1{font-size:28px}.search{flex-direction:column}}
+</style>
+</head>
+<body>
+<div class="container">
+<header><h1>🌤️ WeatherNow</h1><p>Sprawdź rzeczywistą pogodę na świecie</p></header>
+<div class="search">
+<input id="city" value="Wrocław" placeholder="Wpisz nazwę miasta..." aria-label="Nazwa miasta">
+<button id="searchBtn">Szukaj</button><button id="refreshBtn" title="Odśwież dane">↻</button>
+</div>
+<p id="status" role="status">Przygotowywanie danych...</p>
+<section class="panel">
+<h2 class="section" id="location">Aktualna pogoda</h2>
+<div class="current">
+<div class="stat"><small>🌡️ Temperatura</small><h2 id="temperature">--</h2></div>
+<div class="stat"><small>💧 Wilgotność</small><h2 id="humidity">--</h2></div>
+<div class="stat"><small>💨 Wiatr</small><h2 id="wind">--</h2></div>
+<div class="stat"><small>🌧️ Opady</small><h2 id="rain">--</h2></div>
+</div></section>
+<section class="panel">
+<h2 class="section">📊 Prognoza godzinowa</h2>
+<div class="filters">
+<select id="metric" aria-label="Wybierz parametr">
+<option value="temperature_2m">Temperatura (°C)</option>
+<option value="precipitation">Opady (mm)</option>
+<option value="wind_speed_10m">Wiatr (km/h)</option>
+<option value="relative_humidity_2m">Wilgotność (%)</option>
+</select>
+<select id="period" aria-label="Zakres prognozy">
+<option value="24">Najbliższe 24 godziny</option><option value="48">Najbliższe 48 godzin</option><option value="72">Najbliższe 72 godziny</option>
+</select></div>
+<div class="chart-container"><canvas id="weatherChart"></canvas></div>
+</section>
+<section class="panel">
+<h2 class="section">📋 Szczegółowe dane</h2>
+<div class="table-wrap"><table>
+<thead><tr><th>Godzina</th><th>Temperatura</th><th>Wilgotność</th><th>Wiatr</th><th>Opady</th></tr></thead>
+<tbody id="weatherTable"><tr><td colspan="5">Oczekiwanie na dane...</td></tr></tbody>
+</table></div></section>
+<footer>Dane pogodowe: <a href="https://open-meteo.com/" target="_blank" rel="noopener" style="color:inherit">Open-Meteo</a> · CC BY 4.0<br>Prognozy mają charakter orientacyjny.</footer>
+</div>
+<script>
+const $=id=>document.getElementById(id);
+let weatherData=null,chart=null,currentCity="Wrocław",controller=null;
+const API="https://api.open-meteo.com/v1/forecast";
+const GEO="https://geocoding-api.open-meteo.com/v1/search";
+function setStatus(message,error=false){$("status").textContent=message;$("status").className=error?"error":""}
+async function getJSON(url,signal){
+ const response=await fetch(url,{signal});
+ if(!response.ok)throw new Error("Błąd serwera: HTTP "+response.status);
+ const data=await response.json();
+ if(data.error)throw new Error(data.reason||"Błąd API");
+ return data;
+}
+async function loadWeather(city){
+ if(controller)controller.abort();
+ controller=new AbortController();
+ const signal=controller.signal;
+ $("searchBtn").disabled=true;$("refreshBtn").disabled=true;
+ setStatus("Pobieranie rzeczywistych danych pogodowych...");
+ try{
+  const geoURL=new URL(GEO);
+  geoURL.search=new URLSearchParams({name:city,count:1,language:"pl",format:"json"});
+  const geo=await getJSON(geoURL,signal);
+  if(!geo.results||geo.results.length===0)throw new Error("Nie znaleziono miasta: "+city);
+  const place=geo.results[0];
+  const params=new URLSearchParams({
+   latitude:place.latitude,longitude:place.longitude,
+   current:["temperature_2m","relative_humidity_2m","wind_speed_10m","precipitation"].join(","),
+   hourly:["temperature_2m","relative_humidity_2m","wind_speed_10m","precipitation"].join(","),
+   forecast_days:4,timezone:"auto"
+  });
+  const data=await getJSON(API+"?"+params.toString(),signal);
+  if(!data.current||!data.hourly)throw new Error("API zwróciło niekompletne dane.");
+  weatherData=data;currentCity=place.name;
+  $("location").textContent="📍 "+place.name+(place.admin1?", "+place.admin1:"")+(place.country?", "+place.country:"");
+  $("temperature").textContent=data.current.temperature_2m+"°C";
+  $("humidity").textContent=data.current.relative_humidity_2m+"%";
+  $("wind").textContent=data.current.wind_speed_10m+" km/h";
+  $("rain").textContent=data.current.precipitation+" mm";
+  render();
+  setStatus("✓ Dane pobrano pomyślnie. Aktualizacja: "+new Date(data.current.time).toLocaleString("pl-PL"));
+ }catch(error){
+  if(error.name==="AbortError")return;
+  setStatus("Nie udało się pobrać danych: "+error.message,true);
+ }finally{
+  if(controller&&!signal.aborted){$("searchBtn").disabled=false;$("refreshBtn").disabled=false}
+ }
+}
+function render(){
+ if(!weatherData)return;
+ const hourly=weatherData.hourly,metric=$("metric").value,hours=Number($("period").value);
+ const names={temperature_2m:"Temperatura",precipitation:"Opady",wind_speed_10m:"Prędkość wiatru",relative_humidity_2m:"Wilgotność"};
+ const units={temperature_2m:"°C",precipitation:"mm",wind_speed_10m:"km/h",relative_humidity_2m:"%"};
+ const times=hourly.time.slice(0,hours),values=hourly[metric].slice(0,hours);
+ if(chart)chart.destroy();
+ chart=new Chart($("weatherChart"),{
+  type:"line",data:{labels:times.map(time=>new Date(time).toLocaleString("pl-PL",{day:"2-digit",month:"2-digit",hour:"2-digit",minute:"2-digit"})),
+  datasets:[{label:names[metric]+" ("+units[metric]+")",data:values,borderColor:"#45e3c9",backgroundColor:"rgba(69,227,201,.15)",borderWidth:2,fill:true,tension:.35,pointRadius:2}]},
+  options:{responsive:true,maintainAspectRatio:false,plugins:{legend:{labels:{color:"white"}}},
+   scales:{x:{ticks:{color:"#c5e3f5",maxTicksLimit:12},grid:{color:"rgba(255,255,255,.08)"}},
+   y:{ticks:{color:"#c5e3f5"},grid:{color:"rgba(255,255,255,.08)"}}}}
+ });
+ const tbody=$("weatherTable");tbody.replaceChildren();
+ times.forEach((time,i)=>{
+  const row=document.createElement("tr");
+  [new Date(time).toLocaleString("pl-PL"),hourly.temperature_2m[i]+" °C",hourly.relative_humidity_2m[i]+" %",hourly.wind_speed_10m[i]+" km/h",hourly.precipitation[i]+" mm"].forEach(value=>{
+   const td=document.createElement("td");td.textContent=value;row.appendChild(td);
+  });
+  tbody.appendChild(row);
+ });
+}
+$("metric").addEventListener("change",render);
+$("period").addEventListener("change",render);
+$("searchBtn").addEventListener("click",()=>{
+ const city=$("city").value.trim();
+ if(!city){setStatus("Wpisz nazwę miasta.",true);return}
+ loadWeather(city);
+});
+$("city").addEventListener("keydown",event=>{if(event.key==="Enter")$("searchBtn").click()});
+$("refreshBtn").addEventListener("click",()=>loadWeather(currentCity));
+loadWeather("Wrocław");
+</script>
+</body>
+</html>
